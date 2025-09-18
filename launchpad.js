@@ -1,91 +1,84 @@
 <script>
 (() => {
+  // Only run on /v2/location/{id}/launchpad
   const isLaunchpadRoute = () => /\/v2\/location\/[^/]+\/launchpad\/?$/.test(location.pathname);
   const CONTAINER_SEL = '.launchpad-center-containter';
 
+  // Dynamic location ID
   const getLocationId = () => {
     const m = location.pathname.match(/\/v2\/location\/([^/]+)\/launchpad\/?$/);
     return m ? m[1] : null;
   };
 
+  // Images to match for removal
   const IMG_PATTERNS = [
     /preview-production-assets\/yext\/assets\/Listing_Icon\.svg(?:\?.*)?$/i,
     /static\.leadconnectorhq\.com\/pmd\/img\/icon-wordpress-logo\.jpg(?:\?.*)?$/i,
   ];
 
-  let scheduled = false;
-  const schedule = (fn) => {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => { scheduled = false; try { fn(); } catch {} });
-  };
-
   function safelyEditWhatsApp(container) {
     const id = getLocationId();
     if (!id) return;
+
     const wa = container.querySelector('#whatsapp-connect');
     if (!wa) return;
-    if (wa.dataset.m3PhoneManaged === '1') return;
 
-    // Update the copy
+    // 1) Update the text inside the existing item-info (no structural changes)
     const info = wa.querySelector('.item-info');
     if (info) {
-      info.innerHTML = `
+      const html = `
         <div class="font-normal text-sm text-gray-500">
           Set up phone number<br>
           <span class="text-xs font-normal">Connect your Phone Number.</span>
         </div>
       `;
+      // Only replace the inner content of .item-info, not parents
+      info.innerHTML = html;
     }
 
-    // Use the same button, but remove the app's identifier and add our own navigation
+    // 2) Rewire the existing button to navigate to the manage page
     const href = `/v2/location/${id}/settings/phone_number?tab=manage`;
-    const btn = wa.querySelector('#launchpad-whatsapp-connect, a.green-btn, button.green-btn');
+    const btn = wa.querySelector('#launchpad-whatsapp-connect, button.green-btn, a.green-btn');
     if (btn) {
-      // Remove the id and any same-named class to avoid built-in handler hooks
-      if (btn.id === 'launchpad-whatsapp-connect') btn.removeAttribute('id');
-      btn.classList.remove('launchpad-whatsapp-connect');
-
-      // Our navigation
-      btn.addEventListener('click', (e) => {
-        e.preventDefault?.();
-        e.stopPropagation?.();
-        location.href = href;
-      }, { once: false });
-
-      // Label/attrs
+      // Convert to link behavior safely
+      btn.onclick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); location.href = href; };
+      // If it's an <a>, set href too
+      if (btn.tagName === 'A') btn.setAttribute('href', href);
+      // Update label
       const span = btn.querySelector('span') || btn;
       span.textContent = 'Manage';
-      btn.setAttribute('aria-label', 'Manage Phone Number');
+      // Make sure it's visible/active
       btn.removeAttribute('disabled');
       btn.style.pointerEvents = 'auto';
-      // If it's an <a>, set href too for middle-click/long-press
-      if (btn.tagName === 'A') btn.setAttribute('href', href);
     }
-
-    wa.dataset.m3PhoneManaged = '1';
   }
 
-  function hideSpecificChatConnects(container) {
+  function removeSpecificChatConnects(container) {
     container.querySelectorAll('#chat-connect').forEach(node => {
-      if (node.dataset.m3Hidden === '1') return;
       const img = node.querySelector('img[src]');
       const src = img?.getAttribute('src') || '';
       if (IMG_PATTERNS.some(re => re.test(src))) {
-        node.style.display = 'none';
-        node.dataset.m3Hidden = '1';
+        try { node.remove(); } catch { node.style.display = 'none'; }
       }
     });
   }
 
   function apply(container) {
     safelyEditWhatsApp(container);
-    hideSpecificChatConnects(container);
+    removeSpecificChatConnects(container);
   }
 
   function startScoped(container) {
     apply(container);
-    const mo = new MutationObserver(() => schedule(() => apply(container)));
+    // Observe only inside container (lightweight)
+    const mo = new MutationObserver(muts => {
+      for (const m of muts) {
+        if (m.type === 'childList' || (m.type === 'attributes' && m.attributeName === 'src')) {
+          apply(container);
+          break;
+        }
+      }
+    });
     mo.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
   }
 
@@ -102,16 +95,13 @@
     }
   }
 
-  addEventListener('popstate', () => schedule(init));
+  // Hook SPA nav without touching history state
+  addEventListener('popstate', init);
   ['pushState','replaceState'].forEach(fn => {
     const orig = history[fn];
-    history[fn] = function () { const r = orig.apply(this, arguments); schedule(init); return r; };
+    history[fn] = function () { const r = orig.apply(this, arguments); queueMicrotask(init); return r; };
   });
 
-  if (document.readyState === 'loading') {
-    addEventListener('DOMContentLoaded', () => schedule(init), { once: true });
-  } else {
-    schedule(init);
-  }
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', init, { once: true }); else init();
 })();
 </script>
